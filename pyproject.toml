@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chain-guard"
+version = "0.1.0"
+description = "Heuristic static scanner for common security pitfalls in Scrypto (Radix) and Move (Supra/Aptos) smart contracts."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "DevJosueflores" }]
+requires-python = ">=3.10"
+keywords = ["security", "linter", "smart-contracts", "scrypto", "radix", "move", "supra"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.scripts]
+chain-guard = "chain_guard.cli:entrypoint"
+
+[tool.setuptools.packages.find]
+where = ["src"]
