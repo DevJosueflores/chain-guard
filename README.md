@@ -3,6 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue.svg)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](pyproject.toml)
+[![CI](https://img.shields.io/github/actions/workflow/status/DevJosueflores/chain-guard/ci.yml?branch=main)](https://github.com/DevJosueflores/chain-guard/actions/workflows/ci.yml)
 
 **A zero-dependency CLI that statically scans Scrypto (Radix) and Move (Supra/Aptos) smart contracts for common security pitfalls — and tells you how to fix each one.**
 
@@ -45,6 +46,21 @@ For development (editable install + tests):
 $ pip install -e .
 $ PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+## Demo
+
+Try it in 30 seconds — install straight from GitHub and scan the bundled
+examples:
+
+```console
+$ pip install git+https://github.com/DevJosueflores/chain-guard
+$ git clone https://github.com/DevJosueflores/chain-guard && cd chain-guard
+$ chain-guard scan examples/
+```
+
+The examples are intentionally vulnerable, so you will see real findings
+(15 on the bundled samples, 5 of them high severity). Then point it at your
+own contracts: `chain-guard scan path/to/contracts/`.
 
 ## Quick start
 
