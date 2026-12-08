@@ -21,6 +21,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/DevJosueflores/chain-guard"
+Repository = "https://github.com/DevJosueflores/chain-guard"
+Issues = "https://github.com/DevJosueflores/chain-guard/issues"
+
 [project.scripts]
 chain-guard = "chain_guard.cli:entrypoint"
 

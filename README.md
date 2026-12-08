@@ -160,6 +160,10 @@ parse Rust or Move.
 - It cannot follow control flow, types, macros that generate code, or
   cross-file structure. CG-SC-001, for example, treats one authorization
   marker *anywhere* in a file as covering the whole file.
+- Before pattern matching, comments and string/char literals are blanked
+  (a lexer-lite pass, not a parser), so patterns inside them do not fire;
+  rules that look *for* literals (CG-SC-006, CG-GN-002) scan
+  comment-stripped text instead.
 - CG-SC-006 deliberately checks address **literals** instead of trying to
   guess whether a `Bucket.take` call is guarded — that judgement needs real
   dataflow analysis.

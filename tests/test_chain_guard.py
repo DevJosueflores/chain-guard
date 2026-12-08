@@ -80,6 +80,87 @@ class RuleFiresTests(unittest.TestCase):
             with self.subTest(rule=rule_id, kind="negative"):
                 self.assertNotIn(rule_id, scan_snippet(negative, suffix))
 
+    def test_secret_with_type_annotation(self):
+        # CG-GN-002 must still fire when a type annotation sits between the
+        # variable name and the string literal, and stay silent on lookups
+        # and comparisons.
+        for snippet in (
+            'let secret_key: String = "abcd1234efgh";',
+            'const mnemonic: &str = "legal winner thank year wave sausage";',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertIn("CG-GN-002", scan_snippet(snippet, ".rs"))
+        for snippet in (
+            "let secret_key: String = load_from_env();",
+            'if secret_key == "abcd1234efgh" { return; }',
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertNotIn("CG-GN-002", scan_snippet(snippet, ".rs"))
+
+
+class FalsePositiveTests(unittest.TestCase):
+    """Pattern rules must not fire inside comments or string literals."""
+
+    def assertSilent(self, content: str, suffix: str, rule_id: str) -> None:
+        self.assertNotIn(rule_id, scan_snippet(content, suffix),
+                         f"{rule_id} fired on {content!r}")
+
+    def test_trailing_comment(self):
+        self.assertSilent("let x = compute(); // never use .unwrap() here\n",
+                          ".rs", "CG-SC-002")
+
+    def test_string_literal(self):
+        content = 'let s = "unsafe panic!( f64 .unwrap()";\n'
+        for rule_id in ("CG-SC-002", "CG-SC-003", "CG-SC-004", "CG-SC-005"):
+            self.assertSilent(content, ".rs", rule_id)
+
+    def test_block_and_nested_comments(self):
+        self.assertSilent("/* .unwrap() panic!( unsafe */\nlet y = 1;\n",
+                          ".rs", "CG-SC-002")
+        self.assertSilent("/* outer /* inner .unwrap() */ still .unwrap() */\n",
+                          ".rs", "CG-SC-002")
+
+    def test_raw_string(self):
+        self.assertSilent('let s = r#"unsafe .unwrap()"#;\n', ".rs", "CG-SC-004")
+        self.assertSilent('let s = r#"unsafe .unwrap()"#;\n', ".rs", "CG-SC-002")
+
+    def test_escaped_quote_and_backslash(self):
+        self.assertSilent('let s = "a\\" .unwrap()";\n', ".rs", "CG-SC-002")
+        # "\\" is an escaped backslash: the string ends right after it,
+        # so real code following it must still be checked.
+        self.assertIn("CG-SC-002",
+                      scan_snippet('let s = "a\\\\"; let x = b.unwrap();\n', ".rs"))
+
+    def test_code_after_string_still_checked(self):
+        hits = scan_snippet('let s = "unsafe";\nunsafe {}\n', ".rs")
+        self.assertIn("CG-SC-004", hits)
+
+    def test_lifetime_is_not_a_char_literal(self):
+        content = "fn f<'a>(x: &'a str) -> &'a str { x }\nlet y = a.unwrap();\n"
+        self.assertIn("CG-SC-002", scan_snippet(content, ".rs"))
+
+    def test_move_comment_and_string(self):
+        self.assertSilent("// public entry fun reset(x: u64) {}\n", ".move", "CG-MV-001")
+        self.assertSilent('let s = "assert!(x > 0, 7)";\n', ".move", "CG-MV-003")
+
+    def test_literal_rules_keep_working(self):
+        # CG-GN-002 / CG-SC-006 look *for* literals: blanking comments only
+        # must keep them firing on real assignments, and stay silent on
+        # commented-out ones. CG-GN-001 markers live in comments by design.
+        self.assertIn("CG-GN-002", scan_snippet('let secret_key = "abcd1234";\n', ".rs"))
+        self.assertSilent('// let secret_key = "abcd1234";\n', ".rs", "CG-GN-002")
+        self.assertIn("CG-GN-001", scan_snippet("// TODO: finish\n", ".rs"))
+
+    def test_panic_skip_is_root_relative(self):
+        # A project that merely *lives* under a tests/ ancestor must still
+        # get panic checks; a tests/ dir below the scan root is skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "tests" / "proj"
+            proj.mkdir(parents=True)
+            (proj / "c.rs").write_text('pub fn f() { panic!("x"); }\n')
+            self.assertIn("CG-SC-003", {f.rule_id for f in scan_path(proj)})
+            self.assertNotIn("CG-SC-003", {f.rule_id for f in scan_path(tmp)})
+
 
 class ScannerTests(unittest.TestCase):
     def test_deterministic_output(self):
@@ -100,6 +181,20 @@ class ScannerTests(unittest.TestCase):
             findings = scan_path(root, excludes=["skip_me.rs"])
             self.assertTrue(findings)
             self.assertTrue(all("skip_me" not in f.path for f in findings))
+
+    def test_scan_root_named_like_skip_dir(self):
+        # A scan root (or ancestor) named like a skip dir must not silently
+        # disqualify every file; only noise dirs *below* the root are skipped.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "build"
+            root.mkdir()
+            (root / "c.rs").write_text("let x = a.unwrap();\n")
+            nested = root / "target"
+            nested.mkdir()
+            (nested / "n.rs").write_text("let x = a.unwrap();\n")
+            findings = scan_path(root)
+            self.assertTrue(any(f.path.endswith("c.rs") for f in findings))
+            self.assertFalse(any("target" in f.path for f in findings))
 
     def test_examples(self):
         examples = PROJECT_ROOT / "examples"
@@ -140,6 +235,15 @@ class CliTests(unittest.TestCase):
             target = self._write(tmp, "c.rs", "let x = 1;\n")
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(0, main(["scan", target]))
+
+    def test_bad_path_is_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "nope.rs")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(2, main(["scan", missing]))
+            unsupported = self._write(tmp, "notes.txt", "let x = a.unwrap();\n")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(2, main(["scan", unsupported]))
 
     def test_json_shape(self):
         with tempfile.TemporaryDirectory() as tmp:

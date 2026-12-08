@@ -32,11 +32,14 @@ def render_text(findings: List[Finding]) -> str:
     current_path = None
     for f in findings:
         if f.path != current_path:
+            if current_path is not None:
+                lines.append("")
             current_path = f.path
-            lines.append(f"\n{current_path}")
+            lines.append(current_path)
         lines.append(f"  line {f.line:<5} [{f.severity.upper():<6}] {f.rule_id}  {f.message}")
         lines.append(f"           fix: {f.suggestion}")
     summary = summarize(findings)
     parts = ", ".join(f"{summary[s]} {s}" for s in SEVERITY_ORDER if summary[s])
-    lines.append(f"\nSummary: {len(findings)} finding(s): {parts}")
+    lines.append("")
+    lines.append(f"Summary: {len(findings)} finding(s): {parts}")
     return "\n".join(lines) + "\n"

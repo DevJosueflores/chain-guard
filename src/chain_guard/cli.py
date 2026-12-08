@@ -42,7 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "scan":
-        findings = scan_path(args.path, excludes=args.exclude)
+        try:
+            findings = scan_path(args.path, excludes=args.exclude)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"chain-guard: error: {exc}", file=sys.stderr)
+            return 2
         out = render_json(findings) if args.format == "json" else render_text(findings)
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
         if args.fail_on == "never":

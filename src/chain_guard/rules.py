@@ -20,6 +20,135 @@ from typing import Callable, Iterable, Iterator, List, Tuple
 Hit = Tuple[int, str]  # (1-based line number, source excerpt)
 
 
+def sanitize_code(text: str, language: str, *, blank_strings: bool = True) -> str:
+    """Blank comments (and optionally string/char literals) with spaces.
+
+    The result has the same length and the same newline positions as the
+    input, so offsets and line numbers computed on it stay valid for the
+    original text. Pattern rules run on sanitized code so that, e.g., a
+    trailing ``// never .unwrap()`` comment or a string mentioning
+    ``unsafe`` cannot fire a finding; rules that *look for* literals
+    (hardcoded addresses, assigned secrets) use ``blank_strings=False``,
+    which blanks only comments but still parses strings correctly (a
+    ``//`` inside a string is not a comment).
+
+    Handled: ``//`` and ``/* */`` comments (nested in Rust), ``"..."``
+    strings with escapes, Rust raw strings ``r#"..."#`` / ``br#"..."#``,
+    byte strings ``b"..."``, and Rust char literals (lifetimes such as
+    ``'a`` are left alone). This is a lexer-lite pass, not a parser: a
+    malformed file degrades to "sanitize to end of file", never a crash.
+    """
+    out = list(text)
+    n = len(text)
+    rust = language == "scrypto"
+
+    def blank(i: int) -> None:
+        if out[i] != "\n":
+            out[i] = " "
+
+    def blank_range(start: int, stop: int) -> None:
+        for m in range(start, stop):
+            blank(m)
+
+    i = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+
+        # --- comments -------------------------------------------------
+        if ch == "/" and nxt == "/":
+            while i < n and text[i] != "\n":
+                blank(i)
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            depth = 1
+            blank(i)
+            blank(i + 1)
+            i += 2
+            while i < n and depth:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    if rust:  # Rust block comments nest; Move's do not.
+                        depth += 1
+                    blank(i)
+                    blank(i + 1)
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    blank(i)
+                    blank(i + 1)
+                    i += 2
+                else:
+                    blank(i)
+                    i += 1
+            continue
+
+        # --- Rust raw strings: r"..." r#"..."# br#"..."# ----------------
+        if rust and ch in "rb" and not prev_is_ident:
+            j = i + 1 if ch == "b" else i
+            if j < n and text[j] == "r":
+                k = j + 1
+                hashes = 0
+                while k < n and text[k] == "#":
+                    hashes += 1
+                    k += 1
+                if k < n and text[k] == '"':
+                    end = '"' + "#" * hashes
+                    close = text.find(end, k + 1)
+                    stop = n if close == -1 else close + len(end)
+                    if blank_strings:
+                        blank_range(i, stop)
+                    i = stop
+                    continue
+
+        # --- string literals (incl. b"..." byte strings) --------------
+        quote_at = i + 1 if (ch == "b" and nxt == '"' and not prev_is_ident) else i
+        if text[quote_at] == '"':
+            if blank_strings:
+                blank_range(i, quote_at + 1)
+            i = quote_at + 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    if blank_strings:
+                        blank(i)
+                        blank(i + 1)
+                    i += 2
+                    continue
+                if blank_strings:
+                    blank(i)
+                i += 1
+            if i < n:
+                if blank_strings:
+                    blank(i)
+                i += 1
+            continue
+
+        # --- Rust char literals: 'a', '\n', '\'', '\u{...}' -----------
+        # Lifetimes ('a, 'static) have no closing quote in these shapes
+        # and are left untouched.
+        if rust and ch == "'":
+            stop = -1
+            if nxt == "\\":
+                j = i + 2
+                if j + 1 < n and text[j] == "u" and text[j + 1] == "{":
+                    close = text.find("}", j + 2)
+                    if close != -1 and close + 1 < n and text[close + 1] == "'":
+                        stop = close + 2
+                elif j + 1 < n and text[j + 1] == "'":
+                    stop = j + 2
+            elif i + 2 < n and text[i + 2] == "'" and nxt != "'":
+                stop = i + 3
+            if stop != -1:
+                if blank_strings:
+                    blank_range(i, stop)
+                i = stop
+                continue
+
+        i += 1
+    return "".join(out)
+
+
 @dataclass(frozen=True)
 class FileContext:
     """Everything a matcher needs about one source file."""
@@ -29,13 +158,46 @@ class FileContext:
     language: str  # "scrypto" | "move"
     text: str
     lines: List[str]
+    # Path relative to the scan root when known (set by the scanner); used
+    # for root-relative decisions such as CG-SC-003's tests/ skip.
+    relative_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "_sanitized_text", sanitize_code(self.text, self.language)
+        )
+        object.__setattr__(
+            self,
+            "_comment_stripped_text",
+            sanitize_code(self.text, self.language, blank_strings=False),
+        )
+
+    @property
+    def sanitized_text(self) -> str:
+        """Text with comments and string/char literals blanked (same offsets)."""
+        return self._sanitized_text
+
+    @property
+    def sanitized_lines(self) -> List[str]:
+        return self._sanitized_text.splitlines()
+
+    @property
+    def comment_stripped_text(self) -> str:
+        """Text with only comments blanked; string literals intact."""
+        return self._comment_stripped_text
+
+    @property
+    def comment_stripped_lines(self) -> List[str]:
+        return self._comment_stripped_text.splitlines()
 
     def code_lines(self) -> Iterator[Tuple[int, str]]:
-        """Yield (line_no, line) skipping full-line ``//`` comments."""
-        for idx, raw in enumerate(self.lines, start=1):
-            if raw.lstrip().startswith("//"):
-                continue
-            yield idx, raw
+        """Yield (line_no, sanitized line) for pattern matchers.
+
+        Comments and string/char literals are blanked, so patterns cannot
+        fire inside them. Rules that inspect literal contents should use
+        :attr:`comment_stripped_lines` instead.
+        """
+        yield from enumerate(self.sanitized_lines, start=1)
 
     def line_at(self, offset: int) -> int:
         """1-based line number for a character offset into ``text``."""
@@ -69,13 +231,15 @@ def _sc_no_auth(ctx: FileContext) -> Iterable[Hit]:
     authorization across files can false-positive; one marker anywhere in the
     file silences the rule for the whole file.
     """
-    if any(marker in ctx.text for marker in _AUTH_PATTERNS):
+    # Markers inside comments/strings do not count: sanitized text has
+    # both blanked, so a commented-out auth setup cannot silence the rule.
+    if any(marker in ctx.sanitized_text for marker in _AUTH_PATTERNS):
         return
     in_test = False
-    for idx, raw in enumerate(ctx.lines, start=1):
+    for idx, raw in enumerate(ctx.sanitized_lines, start=1):
         if "#[cfg(test)]" in raw:
             in_test = True
-        if in_test or raw.lstrip().startswith("//"):
+        if in_test:
             continue
         m = _PUB_FN_RE.search(raw)
         if m:
@@ -88,7 +252,7 @@ def _line_pattern(pattern: str) -> Callable[[FileContext], Iterable[Hit]]:
     def matcher(ctx: FileContext) -> Iterable[Hit]:
         for idx, raw in ctx.code_lines():
             if rx.search(raw):
-                yield idx, raw.strip()
+                yield idx, ctx.lines[idx - 1].strip()
 
     return matcher
 
@@ -96,19 +260,22 @@ def _line_pattern(pattern: str) -> Callable[[FileContext], Iterable[Hit]]:
 def _sc_panic(ctx: FileContext) -> Iterable[Hit]:
     """CG-SC-003: ``panic!`` outside tests.
 
-    Skips files under a ``tests/`` directory and any code after a
-    ``#[cfg(test)]`` attribute in the same file.
+    Skips files under a ``tests/`` directory *relative to the scan root*
+    (so a project that merely lives under a ``tests/`` ancestor is still
+    checked) and any code after a ``#[cfg(test)]`` attribute in the file.
     """
-    if "tests" in ctx.path.parts:
+    rel = ctx.relative_path
+    dir_parts = rel.parts[:-1] if rel is not None else ctx.path.parts[:-1]
+    if "tests" in dir_parts:
         return
     in_test = False
-    for idx, raw in enumerate(ctx.lines, start=1):
+    for idx, raw in enumerate(ctx.sanitized_lines, start=1):
         if "#[cfg(test)]" in raw:
             in_test = True
-        if in_test or raw.lstrip().startswith("//"):
+        if in_test:
             continue
         if "panic!(" in raw:
-            yield idx, raw.strip()
+            yield idx, ctx.lines[idx - 1].strip()
 
 
 _RADIX_ADDRESS_RE = re.compile(
@@ -124,7 +291,9 @@ def _sc_hardcoded_address(ctx: FileContext) -> Iterable[Hit]:
     call is guarded depends on control flow a line-based linter cannot see
     reliably, while address literals embedded in source are unambiguous.
     """
-    for idx, raw in ctx.code_lines():
+    # The pattern *is* a string literal, so scan comment-stripped text
+    # (strings intact) rather than fully sanitized code.
+    for idx, raw in enumerate(ctx.comment_stripped_lines, start=1):
         if _RADIX_ADDRESS_RE.search(raw):
             yield idx, raw.strip()
 
@@ -139,8 +308,11 @@ _PUB_FUN_RE = re.compile(r"\bpublic\s+(?:entry\s+)?fun\s+([A-Za-z_][A-Za-z0-9_]*
 
 
 def _mv_entry_no_signer(ctx: FileContext) -> Iterable[Hit]:
-    """CG-MV-001: ``entry fun`` without a ``&signer`` parameter."""
-    for m in _ENTRY_FUN_RE.finditer(ctx.text):
+    """CG-MV-001: ``entry fun`` without a ``&signer`` parameter.
+
+    Runs on sanitized text, so a commented-out ``entry fun`` cannot fire.
+    """
+    for m in _ENTRY_FUN_RE.finditer(ctx.sanitized_text):
         if "&signer" not in m.group(2):
             yield ctx.line_at(m.start()), m.group(0).split("(")[0].strip()
 
@@ -164,15 +336,16 @@ def _function_body(text: str, start: int) -> str:
 def _mv_asset_no_assert(ctx: FileContext) -> Iterable[Hit]:
     """CG-MV-002: public asset-moving function with no ``assert!`` in its body.
 
-    The body is extracted with naive brace counting, so braces inside string
-    literals or comments can confuse the boundary; the check itself is only
-    "does the body mention assert! at all".
+    The body is extracted with naive brace counting over sanitized text, so
+    braces inside string literals or comments are already blanked and cannot
+    confuse the boundary; the check itself is only "does the body mention
+    assert! at all" (in code, not in a comment or string).
     """
-    for m in _PUB_FUN_RE.finditer(ctx.text):
+    for m in _PUB_FUN_RE.finditer(ctx.sanitized_text):
         name = m.group(1)
         if not any(verb in name.lower() for verb in _ASSET_VERBS):
             continue
-        if "assert!" not in _function_body(ctx.text, m.end()):
+        if "assert!" not in _function_body(ctx.sanitized_text, m.end()):
             yield ctx.line_at(m.start()), m.group(0)
 
 
@@ -191,12 +364,20 @@ def _mv_hardcoded_address(ctx: FileContext) -> Iterable[Hit]:
 # --------------------------------------------------------------------------
 
 _SECRET_RE = re.compile(
-    r'\b(private_key|secret_key|mnemonic)\b\s*[:=]\s*"[^"]+"', re.IGNORECASE
+    # Allow an optional type annotation between the name and the value
+    # (`let secret_key: String = "..."`, `const mnemonic: &str = "..."`),
+    # but never cross a `;` or another `=` (comparisons, env lookups).
+    r'\b(?:private_key|secret_key|mnemonic)\b[^=;\n]*=\s*"[^"]+"', re.IGNORECASE
 )
 
 
 def _gn_secret(ctx: FileContext) -> Iterable[Hit]:
-    for idx, raw in ctx.code_lines():
+    """CG-GN-002: secret-named variable assigned a string literal.
+
+    Scans comment-stripped text (strings intact): the pattern needs the
+    literal, but a commented-out assignment must not fire.
+    """
+    for idx, raw in enumerate(ctx.comment_stripped_lines, start=1):
         if _SECRET_RE.search(raw):
             yield idx, raw.strip()
 
