@@ -110,7 +110,7 @@ $ chain-guard scan examples/vulnerable_move.move --format json
 ```json
 {
   "tool": "chain-guard",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "findings": [
     {
       "rule_id": "CG-MV-001",

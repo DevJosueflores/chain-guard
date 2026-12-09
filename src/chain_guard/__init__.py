@@ -6,6 +6,6 @@ try:
     # Single source of truth: pyproject.toml. Bump there and both agree.
     __version__ = version("chain-guard")
 except PackageNotFoundError:  # running from a source tree without install
-    __version__ = "0.1.0"
+    __version__ = "1.0.0"
 
 __all__ = ["__version__"]

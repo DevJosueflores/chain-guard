@@ -4,7 +4,12 @@ All notable changes to chain-guard are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-09
+
+First stable release. The 0.1.0 fixes are promoted to a stable release:
+comment/string false positives removed, test-directory skip fixed relative
+to the scan root, invalid scan paths now fail loudly, and the version has a
+single source of truth in `pyproject.toml`.
 
 ### Changed
 
